@@ -77,3 +77,7 @@ QCA6595 独立热点 CarPlay 接收端（版本 1.0.2+qca.8.1），`/var` 布局
 - 日志目录为 `/var/log/carplay`（原厂 AppArmor 只放行此路径给 log 用户）。
 - `web/webapp.json` 的 `allowInDrive` 已设为 `true`（官方包为 `false`）。
 - 不提供任何服务端、第三方固件修改或联网功能；仅做本地无线 CarPlay 接收。
+
+## 合作者
+
+本项目由 ZZctines 维护，感谢合作者 佳昊 的贡献。
