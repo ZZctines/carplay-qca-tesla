@@ -1,0 +1,559 @@
+--- a/carplay-d/src/main.rs
++++ b/carplay-d/src/main.rs
+@@ -66,7 +66,7 @@
+ use crate::selftest::{LiveSelfTest, run_cli_selftest};
+ use crate::upstream_relay::{UpstreamRelay, UpstreamRelayStatus};
+ 
+-const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"),"+qca.8.0");
++const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"),"+qca.8.1");
+ const CARPLAY_PORT: u16 = 49530;
+ const DATA_DIR: &str = "/opt/games/var/Plugin.carplay.native";
+ const SVC_RUN_DIR: &str = "/run/appstore/services/carplay.native";
+@@ -240,6 +240,48 @@
+     host_ids: HostIds,
+     last_iphone: LastIphone,
+     night_mode: AtomicBool,
++}
++
++fn set_view_areas(display: &mut cars_airplay::AirPlayDisplayConfig) {
++    let (window, height) = (display.width_pixels, display.height_pixels);
++    let narrow_start = window * 10 < height * 14;
++    // INFOZ gives the WebApp 1180x1040 in the drawer and 1920x1200 fullscreen.
++    // Share a 1040-line video surface: 1664x1040 scales exactly to 1920x1200.
++    // Keep both areas stable even if the previous launch finished fullscreen.
++    let (wide, narrow, h) = match (window, height) {
++        (1180, 1040) | (1920, 1200) => (1920 * 1040 / 1200, 1180, 1040),
++        _ if narrow_start => (((window * 3 / 2) & !1).min(2560), window, height),
++        _ => (window, ((window * 2 / 3) & !1).max(800), height),
++    };
++    if wide < 1000 || narrow >= wide { return; }
++    if wide != window {
++        let base = if height != h { narrow } else { window };
++        let mm = display.width_physical_mm;
++        display.width_physical_mm = mm.map(|v| (v * wide / base).min(420));
++        display.height_physical_mm = mm.map(|v| ((v * h + base / 2) / base).max(70));
++        display.width_pixels = wide;
++        display.height_pixels = h;
++    }
++    display.initial_view_area = usize::from(narrow_start);
++    display.view_areas = Some(vec![
++        cars_airplay::AirPlayViewArea::new(wide, h),
++        cars_airplay::AirPlayViewArea::new(narrow, h),
++    ]);
++}
++
++#[test]
++fn infoz_drawer_and_fullscreen_share_the_same_touch_surface() {
++    for (w, h, initial) in [(1180,1040,1),(1920,1200,0)] {
++        let mut display = cars_airplay::AirPlayDisplayConfig::new(w,h);
++        display.width_physical_mm = Some(240);
++        set_view_areas(&mut display);
++        assert_eq!((display.width_pixels,display.height_pixels), (1664,1040));
++        assert_eq!(display.initial_view_area,initial);
++        let areas = display.view_areas.unwrap();
++        assert_eq!((areas[0].width,areas[0].height),(1664,1040));
++        assert_eq!((areas[1].width,areas[1].height),(1180,1040));
++        assert_eq!(areas[0].width*1200,areas[0].height*1920);
++    }
+ }
+ 
+ impl AppState {
+@@ -457,24 +499,7 @@
+                 let build = carplay.air_play.clone();
+                 carplay.air_play = Arc::new(move |config| {
+                     let mut air = build(config)?;
+-                    let (window,h) = (air.main.width_pixels, air.main.height_pixels);
+-                    // A previous launch may have saved a narrow drawer. Keep it as the
+-                    // second area, with the full-width touch surface as area zero.
+-                    let narrow_start = window * 10 < h * 14;
+-                    let (w,narrow) = if narrow_start {
+-                        (((window * 3/2) & !1).min(2560),window)
+-                    } else { (window, ((window * 2 / 3) & !1).max(800)) };
+-                    if w != window {
+-                        air.main.width_physical_mm = air.main.width_physical_mm.map(|mm|(mm*w/window).min(420));
+-                        air.main.width_pixels=w;
+-                    }
+-                    if w >= 1000 && narrow < w {
+-                        air.main.initial_view_area=usize::from(narrow_start);
+-                        air.main.view_areas = Some(vec![
+-                            cars_airplay::AirPlayViewArea::new(w, h),
+-                            cars_airplay::AirPlayViewArea::new(narrow, h),
+-                        ]);
+-                    }
++                    set_view_areas(&mut air.main);
+                     Ok(air)
+                 });
+                 let listener = Arc::new(DaemonAirPlayListener {
+@@ -1155,6 +1180,7 @@
+ 
+     // Immediately send current codec config + cached IDR frame and ask iPhone for fresh IDR
+     let _ = sender.send(Message::Binary(st.sink.screen_marker())).await;
++    let _ = sender.send(Message::Binary(st.sink.area_packet())).await;
+     let _ = sender.send(Message::Binary(st.sink.codec_packet())).await;
+     if let Some(idr) = st.sink.cached_idr_packet() {
+         let _ = sender.send(Message::Binary(idr)).await;
+@@ -1174,6 +1200,7 @@
+                     if let Some(st) = send_state.upgrade() {
+                         st.event("WS_LAG");
+                         if sender.send(Message::Binary(st.sink.screen_marker())).await.is_err() { break; }
++                        if sender.send(Message::Binary(st.sink.area_packet())).await.is_err() { break; }
+                         st.sink.request_keyframe();
+                     }
+                 }
+@@ -1440,6 +1467,8 @@
+         "version":VERSION,
+         "wifi_channel": st.vehicle_wifi.read().as_ref().map(|v|v.2),
+         "limits": &*st.limits.lock(),
++        "area_request": session.as_ref().and_then(|s|s.area_request()).map(|(seq,index,status)|
++            serde_json::json!({"seq":seq,"index":index,"status":status})),
+         "screen": st.sink.screen_stats(),
+         "video": {"stream_active":stats.stream_active,"frames_total":stats.frames_total,
+                   "keyframes_total":stats.keyframes_total},
+--- a/carplay-d/src/media_ws.rs
++++ b/carplay-d/src/media_ws.rs
+@@ -52,6 +52,7 @@
+ struct Screen {
+     id: u32,
+     drawn: bool,
++    view_area: Option<[u16; 6]>,
+     received: u64,
+     pts_intervals: u64,
+     pts_us: u64,
+@@ -140,6 +141,15 @@
+ 
+     pub fn screen_marker(&self) -> Bytes {
+         self.screen.lock().marker()
++    }
++
++    pub fn area_packet(&self) -> Bytes {
++        let s = self.screen.lock();
++        let mut msg = BytesMut::with_capacity(17);
++        msg.put_u8(6);
++        msg.put_u32(s.id);
++        for value in s.view_area.unwrap_or_default() { msg.put_u16(value); }
++        msg.freeze()
+     }
+ 
+     pub fn screen_stats(&self) -> serde_json::Value {
+@@ -278,6 +288,17 @@
+         let pkt = build_codec_packet(cs.codec, &cs.codec_string);
+         drop(cs);
+         let _ = self.tx.send(pkt);
++    }
++
++    fn on_video_view_area(&self, stream_type: i32, area: Option<[u16; 6]>) {
++        if stream_type != 110 { return; }
++        let mut s = self.screen.lock();
++        if s.view_area == area { return; }
++        s.view_area = area;
++        *self.cached_idr.lock() = None;
++        tracing::info!("CarPlay viewArea stream={} geometry={area:?}", s.id);
++        drop(s);
++        let _ = self.tx.send(self.area_packet());
+     }
+ 
+     fn on_video_config(&self, stream_type: i32, codec_data: &[u8]) {
+@@ -510,3 +531,59 @@
+     }
+     (is_idr, has_sps)
+ }
++
++#[cfg(test)]
++mod view_tests {
++    use super::*;
++    use cars_airplay::screen_stream::ScreenCodec;
++
++    fn config(w: f32) -> [u8; 128] {
++        let mut h = [0; 128];
++        h[4] = 1;
++        for (i,v) in [(16,1770f32), (20,1040.), (40,w), (44,1040.)] {
++            h[i..i+4].copy_from_slice(&v.to_le_bytes());
++        }
++        h
++    }
++
++    #[test]
++    fn config_rect_rejects_bad_or_non_display_headers() {
++        let mut h = config(1180.);
++        assert_eq!(ScreenCodec::view_area(&h), Some([1770,1040,0,0,1180,1040]));
++        for width in [0.,-1.,f32::NAN,f32::INFINITY,70000.] {
++            assert_eq!(ScreenCodec::view_area(&config(width)), None);
++        }
++        assert_eq!(ScreenCodec::view_area(&h[..47]), None);
++        h[4] = 0;
++        assert_eq!(ScreenCodec::view_area(&h), None);
++        h[4] = 1;
++        h[32..36].copy_from_slice(&5f32.to_le_bytes());
++        assert_eq!(ScreenCodec::view_area(&h), None);
++    }
++
++    #[test]
++    fn view_changes_are_current_stream_only_and_replayed_on_reconnect() {
++        let s = WebCodecsMediaSink::new();
++        let mut rx = s.subscribe();
++        s.set_video_diagnostic_handler(110, Some(Arc::new(|_| {})));
++        let _ = rx.try_recv().unwrap();
++        let narrow = ScreenCodec::view_area(&config(1180.));
++        s.on_video_view_area(112,narrow);
++        assert!(rx.try_recv().is_err());
++        s.on_video_view_area(110,narrow);
++        let pkt = rx.try_recv().unwrap();
++        assert_eq!(&pkt[..], &[6,0,0,0,1,6,234,4,16,0,0,0,0,4,156,4,16]);
++        assert_eq!(pkt, s.area_packet());
++        assert_eq!(s.screen_stats()["view_area"][4],1180);
++        s.on_video_view_area(110,narrow);
++        assert!(rx.try_recv().is_err());
++        s.on_video_frame(110,vec![0,0,0,1,0x65,1,2,3],0,1);
++        assert!(s.cached_idr_packet().is_some());
++        s.on_video_view_area(110,ScreenCodec::view_area(&config(1770.)));
++        assert!(s.cached_idr_packet().is_none());
++        assert_eq!(s.screen_stats()["view_area"][4],1770);
++        s.set_video_diagnostic_handler(110,Some(Arc::new(|_| {})));
++        assert!(s.screen_stats()["view_area"].is_null());
++        assert_eq!(s.area_packet()[4],2);
++    }
++}
+--- a/crates/cars-airplay/src/media_engine.rs
++++ b/crates/cars-airplay/src/media_engine.rs
+@@ -74,6 +74,12 @@
+     fn on_codec(&self, codec: VideoCodec) {
+         if (self.is_current)() {
+             self.sink.on_video_codec(self.stream_type, codec);
++        }
++    }
++
++    fn on_view_area(&self, area: Option<[u16; 6]>) {
++        if (self.is_current)() {
++            self.sink.on_video_view_area(self.stream_type, area);
+         }
+     }
+ 
+@@ -1442,6 +1448,10 @@
+         self.current.on_codec(codec);
+     }
+ 
++    fn on_view_area(&self, area: Option<[u16; 6]>) {
++        self.current.on_view_area(area);
++    }
++
+     fn on_config(&self, codec_data: &[u8]) {
+         self.current.on_config(codec_data);
+     }
+--- a/crates/cars-airplay/src/screen_stream.rs
++++ b/crates/cars-airplay/src/screen_stream.rs
+@@ -31,6 +31,8 @@
+     fn on_codec(&self, codec: VideoCodec) {
+         let _ = codec;
+     }
++
++    fn on_view_area(&self, _area: Option<[u16; 6]>) {}
+ 
+     fn on_config(&self, codec_data: &[u8]) {
+         let _ = codec_data;
+@@ -266,6 +268,9 @@
+                 codec_data.len()
+             );
+             let listener = listener(state);
++            // The phone can change the visible rectangle without changing SPS/PPS.
++            listener.on_view_area(ScreenCodec::view_area(header));
++            if body.is_empty() { return Ok(()); }
+             listener.on_codec(codec);
+             listener.on_config(&codec_data);
+         }
+@@ -291,6 +296,25 @@
+ 
+ impl ScreenCodec {
+     pub const TAG_SIZE: usize = 16;
++
++    /// Config header, in pixels: coded width/height and content x/y/width/height.
++    /// Some senders omit the coded dimensions. The renderer uses the decoded size.
++    pub fn view_area(header: &[u8]) -> Option<[u16; 6]> {
++        if header.len() < 48 || header[OPCODE_OFFSET] != OP_VIDEO_CONFIG {
++            return None;
++        }
++        let mut out = [0; 6];
++        for (i, offset) in [0x10, 0x14, 0x20, 0x24, 0x28, 0x2c].into_iter().enumerate() {
++            let px = f32::from_bits(read_u32_le(header, offset));
++            if !(0.0..=16384.0).contains(&px) {
++                if i < 2 { continue; }
++                return None;
++            }
++            out[i] = px.round() as u16;
++        }
++        let [_, _, x, y, w, h] = out;
++        (x == 0 && y == 0 && w > 0 && h > 0).then_some(out)
++    }
+ 
+     pub fn sender_nanos(header: &[u8]) -> u64 {
+         const SENDER_TIME_OFFSET: usize = 8;
+--- a/crates/cars-airplay/src/session.rs
++++ b/crates/cars-airplay/src/session.rs
+@@ -411,7 +411,22 @@
+ 
+     pub fn show_view_area(&self, index: usize) -> bool {
+         let count = self.config.main.view_areas.as_ref().map_or(1, Vec::len);
+-        self.send_command(&AirPlayInfoPlist::view_area_command(index, count))
++        if !self.area_updates() || index >= count { return false; }
++        let cmd = AirPlayInfoPlist::view_area_command(index, count);
++        let sent = {
++            let guard = self.event.lock();
++            let sent = self.send_command_locked(&guard, &cmd, "");
++            let mut state = guard.borrow_mut();
++            let seq = state.cseq;
++            state.area_request = (sent == events::EventSend::Sent).then_some((seq, index, None));
++            tracing::info!("CarPlay updateViewArea seq={seq} index={index} send={sent:?}");
++            sent
++        };
++        self.finish_event_send(sent)
++    }
++
++    pub fn area_request(&self) -> Option<(u32, usize, Option<u16>)> {
++        self.event.try_lock()?.borrow().area_request
+     }
+ 
+     /// A message on a video in car remote control session, framed like the iPhone's own: POST /command with
+--- a/crates/cars-airplay/src/session/events.rs
++++ b/crates/cars-airplay/src/session/events.rs
+@@ -30,6 +30,8 @@
+     pub(super) socket: Option<Arc<dyn TcpConn>>,
+     pub(super) cipher: Option<ControlCipher>,
+     pub(super) cseq: u32,
++    // Latest display command only. Responses to touch/night mode must not confirm it.
++    pub(super) area_request: Option<(u32, usize, Option<u16>)>,
+     pub(super) pending_night_mode: Option<bool>,
+ }
+ 
+@@ -286,6 +288,16 @@
+             plaintext = parsed.rest;
+             for message in parsed.messages {
+                 if message.method.starts_with("RTSP/") || message.method.starts_with("HTTP/") {
++                    if let Some(seq) = message.headers.get("cseq").and_then(|v| v.parse::<u32>().ok()) {
++                        let guard = self.event.lock();
++                        let mut state = guard.borrow_mut();
++                        if let Some((pending, index, status)) = &mut state.area_request
++                            && *pending == seq && status.is_none()
++                        {
++                            *status = message.path.parse::<u16>().ok();
++                            tracing::info!("CarPlay updateViewArea seq={seq} index={index} reply={status:?}");
++                        }
++                    }
+                     if message.path != "200" {
+                         tracing::warn!(
+                             "airplay event command refused status={} cseq={}",
+--- a/crates/cars-airplay/src/sink.rs
++++ b/crates/cars-airplay/src/sink.rs
+@@ -24,6 +24,8 @@
+     fn on_video_codec(&self, stream_type: i32, codec: VideoCodec) {
+         let _ = (stream_type, codec);
+     }
++
++    fn on_video_view_area(&self, _stream_type: i32, _area: Option<[u16; 6]>) {}
+ 
+     fn on_video_config(&self, stream_type: i32, codec_data: &[u8]) {
+         let _ = (stream_type, codec_data);
+--- a/web/http/index.html
++++ b/web/http/index.html
+@@ -107,6 +107,8 @@
+ const access={mic:false,gps:false,native:false};
+ let mode=0, touchUntil=0, inputAt=-1, latency=0,fastFrames=0,lastFast=-Infinity;
+ let areaUpdates=false,regions=[],currentRegion=0, requested=0, regionAt=0, tries=0, regionTimer=0;
++let sourceRect=null,pendingView=null,layout=null,replyIndex=-1,lastSeq=0,lastWindow='';
++const queuedViews=new Map();
+ let droppedMs=0,starves=0;
+ const paths=['prefer-hardware','no-preference','prefer-software'];
+ const pathLabels=['优先硬解','自动选择','优先软解'];
+@@ -133,26 +135,52 @@
+   controls();
+ };
+ function resetRegion(){
+-  clearTimeout(regionTimer);areaUpdates=false;regions=[];currentRegion=requested=tries=regionAt=0;
++  clearTimeout(regionTimer);regionTimer=0;areaUpdates=false;regions=[];currentRegion=requested=tries=regionAt=0;
++  sourceRect=pendingView=layout=null;replyIndex=-1;lastSeq=0;lastWindow='';queuedViews.clear();
+ }
+ function chooseArea(){
+   if(!areaUpdates||!video||!stream||drawn!==stream||regions.length<2||contacts.size||document.hidden)return;
+-  const aspect=innerWidth/Math.max(1,innerHeight);
++  if(regionTimer)return;
++  const [ww,wh]=windowSize(),aspect=ww/wh;
+   const delta=r=>Math.abs(Math.log(aspect*r[1]/r[0]));
+   const target=delta(regions[1])+.04<delta(regions[0])?1:0;
+   if(target===requested && (currentRegion===target||tries>=2||(tries&&performance.now()-regionAt<2600)))return;
+   if(target!==requested)tries=0;
+   requested=target;tries++;regionAt=performance.now();
+   send({type:'view_area',id:stream,index:requested});
+-  record('area-request','请求显示区域 '+regions[target].join(' × '));
+-}
+-function checkDimensions(w,h){
+-  if(regions.length<2)return;
+-  const index=regions.findIndex(([x,y])=>Math.abs(x/y-w/h)<.015);
+-  if(index<0||index===currentRegion)return;
+-  releaseTouches();currentRegion=index;
+-  if(index===requested)tries=0;
+-  record('area','已收到匹配画面 '+w+' × '+h);
++  record('area-request','请求 '+regions[target].join(' × ')+' · 第 '+tries+' 次');
++  console.info('CarPlay area request',stream,target,ww,wh,tries);
++}
++// A split view may arrive compact or inside a full-size encoded frame.
++function checkDimensions(w,h,rect=null){
++  if(layout && w===layout.w && h===layout.h && rect===layout.rect &&
++     layout.regions===regions && replyIndex===layout.reply)return layout;
++  const match=regions.findIndex(([x,y])=>Math.abs(x/y-w/h)<.015);
++  const header=rect && rect[2]===0 && rect[3]===0 ?
++    regions.findIndex(([x,y])=>Math.abs(x-rect[4])<=1 && Math.abs(y-rect[5])<=1) : -1;
++  const index=header<0 && !rect ? replyIndex : header;
++  const crop=match===0 && index===1 && regions[1][1]===regions[0][1];
++  const sw=crop?Math.min(w,Math.round(regions[1][0]*h/regions[1][1])):w;
++  const active=match===1||crop?1:0;
++  if(active!==currentRegion || (layout && (layout.sw!==sw||layout.h!==h)))releaseTouches();
++  currentRegion=active;
++  if(currentRegion===requested)tries=0;
++  const reason=crop?(header===1?'手机区域':'切换回执'):match===1?'直接窄屏':'整帧';
++  layout={w,h,sw,rect,regions,reply:replyIndex,reason};
++  const msg=w+'×'+h+' → '+sw+'×'+h+' · '+reason;
++  record('area',msg);console.info('CarPlay layout',msg);
++  return layout;
++}
++function windowSize(){
++  return [canvas.clientWidth||innerWidth,Math.max(1,canvas.clientHeight||innerHeight)];
++}
++function noteReply(cmd){
++  if(!cmd||!Number.isInteger(cmd.seq)||!Number.isInteger(cmd.index)||cmd.index<0||cmd.index>=regions.length)return;
++  if(cmd.seq<lastSeq)return;
++  lastSeq=cmd.seq;
++  const response=cmd.status==null?'已发出，等待回应':'手机回复 '+cmd.status;
++  record('area-reply',regions[cmd.index].join(' × ')+' · '+response,cmd.status!=null&&cmd.status!==200);
++  if(cmd.status===200&&cmd.index===requested&&areaUpdates)replyIndex=cmd.index;
+ }
+ function reportCabin(s){
+   const v=s.cabin||{}, states={off:'关',waiting:'等待请求',opening:'打开中',error:'不可用',sending:'发送中',valid:'有效',no_fix:'等待有效定位',unavailable:'不可用',web:'网页',fallback:'已回退网页',native:'原车通道'};
+@@ -164,14 +192,18 @@
+   if(s.retry_ms)record('backoff','连接失败，等待 '+s.retry_ms/1000+' 秒后重试',true);
+   if(s.screen?.id===stream && s.regions?.length===2){
+     areaUpdates=s.area_updates===true;
+-    if(!regions.length)requested=s.initial_region===1?1:0;
+-    regions=s.regions;
+-    checkDimensions(canvas.width,canvas.height);
+-    chooseArea();
++    if(!regions.length){
++      requested=s.initial_region===1?1:0;
++      regions=s.regions;
++    }
++    noteReply(s.area_request);
++    if(layout?.regions===regions)chooseArea();
+   }
+   const area=tries>0 && currentRegion!==requested ? (tries===2&&performance.now()-regionAt>2600?'未切换，按收到的画面适配':'等待尺寸确认') :
+     (areaUpdates&&regions.length>1?(currentRegion?'窄屏':'宽屏'):'等比适配');
+-  $('layout-info').textContent=pathLabels[mode]+' · '+(video?canvas.width+' × '+canvas.height+' · '+area:'等待首帧')+' · 触控后下一次绘制 '+(latency?latency+' ms':'—')+' · 快速绘制 '+fastFrames;
++  const box=windowSize().join('×');
++  const shape=layout?layout.w+'×'+layout.h+' → '+layout.sw+'×'+layout.h+' · '+layout.reason:'等待首帧';
++  $('layout-info').textContent='8.1 · '+pathLabels[mode]+' · 窗口 '+box+' · '+shape+' · '+area+' · 触控后下一次绘制 '+(latency?latency+' ms':'—')+' · 快速绘制 '+fastFrames;
+   if(s.audio)$('audio-info').textContent+=' · '+(states[v.audio]||'网页')+' · 断流 '+starves+' · 丢弃 '+Math.round(droppedMs)+' ms'+(v.dropped?' · 原车丢弃 '+v.dropped+' 块':'');
+   controls();
+ }
+@@ -309,7 +341,7 @@
+ }
+ function reset(){
+   if(decoder && decoder.state!=='closed')decoder.close();
+-  decoder=null;pending?.close();pending=null;fedAt=0;needKey=true;
++  decoder=null;pending?.close();pending=null;pendingView=null;queuedViews.clear();fedAt=0;needKey=true;
+ }
+ function idle(){
+   if(video)record('video','画面已停止');
+@@ -321,8 +353,10 @@
+   if(!f)return;
+   try{
+     const w=f.displayWidth||f.codedWidth,h=f.displayHeight||f.codedHeight;
+-    if(w!==canvas.width||h!==canvas.height){checkDimensions(w,h);canvas.width=w;canvas.height=h;}
+-    ctx.drawImage(f,0,0,w,h);
++    const old=layout, {sw}=checkDimensions(w,h,pendingView);
++    if(sw!==canvas.width||h!==canvas.height){canvas.width=sw;canvas.height=h;}
++    if(sw<w)ctx.drawImage(f,0,0,sw,h,0,0,sw,h);
++    else ctx.drawImage(f,0,0,w,h);
+     painted++;
+   if(inputAt>=0){latency=Math.max(1,Math.round(performance.now()-inputAt));inputAt=-1;}
+     if(stream&&drawn!==stream){
+@@ -332,6 +366,7 @@
+     if(!video){video=true;controls();record('video','首帧已显示');console.info('CarPlay frame ready',w,h);}
+     lastFrame=Date.now();video=true;badCodec=false;fedAt=0;
+     $('idle-screen').hidden=true;
++    if(old!==layout)chooseArea();
+   }finally{f.close();}
+ }
+ function configure(){
+@@ -344,6 +379,8 @@
+         decoded++;
+         if(pending){skipped++;pending.close();}
+         pending=frame;
++        pendingView=queuedViews.has(frame.timestamp)?queuedViews.get(frame.timestamp):sourceRect;
++        queuedViews.delete(frame.timestamp);
+         const now=performance.now();
+       if((contacts.size||now<touchUntil)&&now-lastFast>=14){
+         lastFast=now;fastFrames++;display(true);
+@@ -439,10 +476,17 @@
+   if(!(buf instanceof ArrayBuffer)||buf.byteLength<3)return;
+   const v=new DataView(buf);
+   if(v.getUint8(0)===4||v.getUint8(0)===5){audioPacket(v);return;}
++  if(v.getUint8(0)===6&&buf.byteLength===17){
++    if(!stream||v.getUint32(1,false)!==stream)return;
++    const rect=Array.from({length:6},(_,i)=>v.getUint16(5+2*i,false));
++    sourceRect=rect[4]&&rect[5]?rect:null;
++    if(sourceRect)record('phone-rect','手机回报区域 '+sourceRect[4]+' × '+sourceRect[5]+' · 原点 '+sourceRect[2]+','+sourceRect[3]);
++    return;
++  }
+   if(v.getUint8(0)===3&&buf.byteLength===5){
+     const id=v.getUint32(1,false);
+     if(id!==stream){
+-      resetAccess();resetRegion();reset();clearRates();stream=id;drawn=0;mode=0;fastFrames=0;latency=0;inputAt=-1;
++      releaseTouches();resetAccess();resetRegion();reset();clearRates();stream=id;drawn=0;mode=0;fastFrames=0;latency=0;inputAt=-1;
+       badCodec=false;software=false;
+     }
+     return;
+@@ -469,14 +513,19 @@
+     reset();keyframe();return;
+   }
+   try{
+-    decoder.decode(new EncodedVideoChunk({type:idr?'key':'delta',
+-      timestamp:Number(v.getBigUint64(2,false)),data:new Uint8Array(buf,10)}));
++    const timestamp=Number(v.getBigUint64(2,false));
++    // Keep in-flight frames on the previous rectangle until the matching picture is drawn.
++    if(queuedViews.size>=16)queuedViews.delete(queuedViews.keys().next().value);
++    queuedViews.set(timestamp,sourceRect);
++    decoder.decode(new EncodedVideoChunk({type:idr?'key':'delta',timestamp,data:new Uint8Array(buf,10)}));
+     needKey=false;
+   }catch{record('decode','视频帧异常，正在请求关键帧',true);reset();keyframe();}
+ }
+ function viewport(){
+-  const ratio=Math.min(devicePixelRatio||1,2);
+-  send({type:'viewport',width:Math.round(innerWidth*ratio)&~1,height:Math.round(innerHeight*ratio)&~1});
++  const ratio=Math.min(devicePixelRatio||1,2),[w,h]=windowSize();
++  const size=w+'×'+h;
++  if(size!==lastWindow){lastWindow=size;record('window','应用窗口 '+size);console.info('CarPlay window',w,h);}
++  send({type:'viewport',width:Math.round(w*ratio)&~1,height:Math.round(h*ratio)&~1});
+ }
+ function connect(){
+   const w=new WebSocket('ws://127.0.0.1:49530/ws');
+@@ -531,7 +580,8 @@
+   const w=scale*canvas.width,h=scale*canvas.height;
+   const x=(e.clientX-r.left-(r.width-w)/2)/w,y=(e.clientY-r.top-(r.height-h)/2)/h;
+   if(state==='down'){
+-    if(contacts.size>=2 || x<0 || x>1 || y<0 || y>1)return;
++    // Ignore real letterbox margins, but include a boundary rounded by a few ulps.
++    if(contacts.size>=2 || x < -1e-9 || x>1+1e-9 || y < -1e-9 || y>1+1e-9)return;
+     contacts.set(id,{slot:[...contacts.values()].some(p=>p.slot===0)?1:0});
+     try{canvas.setPointerCapture(id);}catch{contacts.delete(id);return;}
+   }
+@@ -617,7 +667,13 @@
+ let vehicleTheme=false;
+ setTheme(palette.matches);
+ palette.addEventListener('change',e=>{if(!vehicleTheme)setTheme(e.matches);});
+-addEventListener('resize',()=>{clearTimeout(regionTimer);regionTimer=setTimeout(()=>{viewport();chooseArea();},260);});connect();poll();bridge();
++function resized(){
++  clearTimeout(regionTimer);
++  regionTimer=setTimeout(()=>{regionTimer=0;viewport();chooseArea();},260);
++}
++addEventListener('resize',resized);
++if(typeof ResizeObserver!=='undefined')new ResizeObserver(resized).observe(canvas);
++connect();poll();bridge();
+ })();
+ 
+ </script></body></html>

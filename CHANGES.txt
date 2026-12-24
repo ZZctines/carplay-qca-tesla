@@ -1,0 +1,31 @@
+﻿CarPlay 8.1 QCA    相对 8.0 的改动
+
+一　为何会缩在左侧
+
+    8.0 依据上一次的窗口大小建立两个等高区域。小窗为 1180×1040 时，旧宽屏为 1770×1040。手机可以一直发宽帧，只把 CarPlay 放在左边 1180×1040。旧网页只比较解码帧比例，并将整个宽帧等比缩入小窗。此时有效内容约为 787×693，右侧剩余约 393 像素，上下各剩约 173 像素。
+    实车提供的 8.0 记录证实窗口和协商区域的尺寸。旧版没有记录手机实际使用的矩形，无法从该记录单独确认手机当时的填充方式。
+
+二　显示区域协商
+
+    carplay-d/src/main.rs 的 set_view_areas()、handle_ws() 和 browser_status()
+    对 1180×1040 小窗和 1920×1200 全屏使用稳定的两组尺寸。逻辑宽屏 1664×1040，窄屏 1180×1040，原点均为 (0,0)。宽屏采用相同的编码高度，宽度按 1920 × 1040 ÷ 1200 得到。全屏时每个方向等比放大 15/13。未识别为这两种尺寸的其他屏幕沿用 8.0 的估算。
+    连接建立时声明两种 viewAreas，窗口变化后沿用同一会话发 updateViewArea。0 指向宽屏，1 指向窄屏。Chromium 的 resize 与画布 ResizeObserver 共用 260 毫秒的稳定等待，切换依据网页可见区域的宽高比。手指按住、页面隐藏、首帧未绘制或当前会话没有声明支持时不主动申请。每个目标最多申请两次，未确认时两次至少间隔 2.6 秒。
+    crates/cars-airplay/src/session.rs 的 show_view_area()、area_request() 与 session/events.rs 的 run_event_read()
+    只关联最后发出的显示命令及其 CSeq。其他输入与夜间模式的应答不会确认画面切换。成功写入命令、收到 RTSP 200 和真正看到新区域是三个不同的观察点。
+
+三　从手机回报到画布
+
+    crates/cars-airplay/src/screen_stream.rs 的 ScreenCodec::view_area() 和 on_message()
+    在视频配置包中读取小端浮点字段。0x10、0x14 是编码宽高。0x20、0x24、0x28、0x2C 是内容原点与宽高。过滤短头、非有限值、越界尺寸与本应用未声明的非零原点。即使编解码参数不变，区域更新仍能到达网页。
+    crates/cars-airplay/src/media_engine.rs 的 EngineScreenListener 和 CurrentScreenListener，以及 sink.rs 的 MediaSink
+    沿用当前流归属检查，仅把主屏 110 的几何信息交给接收端。
+    carplay-d/src/media_ws.rs 的 on_video_view_area()、area_packet() 和 screen_stats()
+    WebSocket 消息 6 包含当前流 ID 和六个像素字段。几何变化时释放旧区域的关键帧缓存。网页重连或队列溢出后补发当前区域。保留原视频帧格式，状态接口增加 screen.view_area。
+    web/http/index.html 的 receive()、checkDimensions()、display()、chooseArea()、noteReply() 和 touch()
+    依据解码后尺寸与手机报告的区域，选择整帧、左侧有效区或已是窄屏的紧凑帧。相应配置与待解码帧按时间戳关联。不对已经是窄帧的内容再次裁切。仅缺少区域字段时可以用目标匹配的成功回执辅助判断。未获确认时保留原画幅。每次绘制仍然只有一次 drawImage，不扫描像素，不增加转码。
+    触控先扣除等比显示产生的实际留边，再换算到当前手机区域。小窗横向比例为 1180/1664，全屏为 1。接收端根据逻辑触摸面大小转换 HID 坐标。区域改变时释放旧触点，处理浮点舍入导致边缘零坐标被排除的问题。
+
+四　范围
+
+    未改变 QtCar、原厂 Chromium 及其启动参数、蓝牙、热点、防火墙、音频、麦克风、车辆定位与授权策略。没有增加常驻进程或额外文件读取权限。
+    区域字段含义参考了本地 AllPlay 源码版本 2392588 的 core/projection/carplay/airplay/video_stream.cpp 和 src/receiver/receiver.cpp。实现沿用本项目现有 Rust 接收端和网页媒体通道。
