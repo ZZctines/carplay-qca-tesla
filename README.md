@@ -80,9 +80,9 @@ QCA6595 独立热点 CarPlay 接收端（版本 1.0.2+qca.8.1），`/var` 布局
 
 ## 视频演示
 
-[carplay-demo.mov](https://github.com/ZZctines/carplay-qca-tesla/releases/download/v8.1/carplay-demo.mov)
+![CarPlay v8.1 演示](docs/demo.gif)
 
-（也可在 [Releases v8.1](https://github.com/ZZctines/carplay-qca-tesla/releases/tag/v8.1) 附件中直接播放/下载）
+（GIF 720p/10fps 自动循环；完整视频见 [carplay-demo.mov](https://github.com/ZZctines/carplay-qca-tesla/releases/download/v8.1/carplay-demo.mov) 或在 [Releases v8.1](https://github.com/ZZctines/carplay-qca-tesla/releases/tag/v8.1) 附件中下载）
 
 ## 合作者
 
