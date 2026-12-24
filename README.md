@@ -78,6 +78,12 @@ QCA6595 独立热点 CarPlay 接收端（版本 1.0.2+qca.8.1），`/var` 布局
 - `web/webapp.json` 的 `allowInDrive` 已设为 `true`（官方包为 `false`）。
 - 不提供任何服务端、第三方固件修改或联网功能；仅做本地无线 CarPlay 接收。
 
+## 视频演示
+
+[carplay-demo.mov](https://github.com/ZZctines/carplay-qca-tesla/releases/download/v8.1/carplay-demo.mov)
+
+（也可在 [Releases v8.1](https://github.com/ZZctines/carplay-qca-tesla/releases/tag/v8.1) 附件中直接播放/下载）
+
 ## 合作者
 
 感谢合作者 佳昊 的贡献。
