@@ -1,6 +1,6 @@
 # CarPlay v8.1 QCA for Tesla INFOZ (2026.26.200.11)
 
-非 TCU、前排 BTQC6595 的 Tesla Model 3 Intel MCU（INFOZ 2026.26.200.11）上的
+Tesla Model 3 MCU（INFOZ 2026.26.200.11）上的
 QCA6595 独立热点 CarPlay 接收端（版本 1.0.2+qca.8.1），`/var` 布局 + bind，不改只读根分区。
 
 ## 优化项目
@@ -80,4 +80,4 @@ QCA6595 独立热点 CarPlay 接收端（版本 1.0.2+qca.8.1），`/var` 布局
 
 ## 合作者
 
-本项目由 ZZctines 维护，感谢合作者 佳昊 的贡献。
+感谢合作者 佳昊 的贡献。
