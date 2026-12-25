@@ -40,15 +40,15 @@ QCA6595 独立热点 CarPlay 接收端（版本 1.0.2+qca.8.2），`/var` 布局
 |---|---|
 | `carplay-d` | `49b7ab9684fede170e41caf78f419a2fbb88f52d2051905cc3dc41b3fe6566fc` |
 | `web/http/index.html` | `1047f88cad959f8de476317633b7bb99231ceedc50effb3caac7df91f962ff40` |
-| `web/webapp.json` | `5ebfea3f910c98d479412681dd9bced92fd14fa545dbba521b8271c96e286b32` |
+| `web/webapp.json` | `01c290cea0c085b0daa817b0e767b3398e3fd24aca630dbf332c84fc86d514cf` |
 | `firewall.d/carplay.iptables` | `74c8bee672a8f1933596d19a5abf1dbe0e4c85230a2177657add1c90ecbeb1c7` |
 | `start.sh` | `410866a5a3117c62760268fbc995048fe8dc200eddbc522850c198e07cca607e` |
 
 ## 8.1 → 8.2 改动
 
 只有 `carplay-d` 变化（35,097,424 B）。以下全部沿用 8.1：`start.sh` / `check.sh` /
-`stop.sh` / `bt-type` / `web/*` / `firewall.d/*`。**不要用包内的 `web/webapp.json`
-覆盖车上文件**（包内为 `allowInDrive: false`，车上应为 `true`）。
+`stop.sh` / `bt-type` / `web/*` / `firewall.d/*`。仓库内 `web/webapp.json` 的
+`allowInDrive` 已设为 `true`（行车时也可打开 CarPlay）。
 
 - **原车声道**：从非静音媒体采样开始，核对原厂 `audiod` 的 stream-dump（stream、owner、
   pcm、enabled、sink、role）。优先复用通往 `SINK_CABIN` 的 mediaserver；没有可用路由且

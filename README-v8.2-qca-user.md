@@ -22,8 +22,7 @@ CarPlay 8.2 QCA 实车升级（从 8.1，只换 carplay-d）2026.26.200.11 INFOZ
 ------------
   8.1 → 8.2 只有 carplay-d 发生变化。
   start.sh / check.sh / stop.sh / bt-type / web/* / firewall.d/* 全部沿用 8.1，
-  不要覆盖（尤其 web/webapp.json：车上已 allowInDrive=true，8.2 包内是 false，
-  覆盖后会变回挂挡不可点）。
+  不要覆盖（web/webapp.json 已 allowInDrive=true，行车时也可打开）。
   MFi 身份、配对、偏好、原车库、网络规则均无需改动，无需重启 QtCar。
 
 PC 端变量（PowerShell，先 cd 到本包解压目录）
