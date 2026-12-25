@@ -66,7 +66,7 @@ use crate::netns::{NetnsStatus, spawn_multi_netns_acceptor};
 use crate::selftest::{LiveSelfTest, run_cli_selftest};
 use crate::upstream_relay::{UpstreamRelay, UpstreamRelayStatus};
 
-const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"),"+qca.8.1");
+const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"),"+qca.8.2");
 const CARPLAY_PORT: u16 = 49530;
 const DATA_DIR: &str = "/opt/games/var/Plugin.carplay.native";
 const SVC_RUN_DIR: &str = "/run/appstore/services/carplay.native";
@@ -1320,7 +1320,10 @@ fn main() {
     let role=args.get(1).map(String::as_str).unwrap_or("");
     if role=="--position-reader" {
         let rt=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let _=rt.block_on(position::reader());
+        rt.block_on(async {
+            tokio::spawn(cabin::focus::serve());
+            let _=position::reader().await;
+        });
         return;
     }
     if role=="--vehicle-lease" {
@@ -1419,7 +1422,8 @@ async fn async_main() {
     if state.vehicle {
         let st = state.clone();
         tokio::spawn(async move {
-            if vehicle_sap::follow(st).await.is_err() {
+            if vehicle_sap::follow(st.clone()).await.is_err() {
+                st.sink.cabin.shutdown();
                 eprintln!("Vehicle Wi-Fi control channel closed");
                 std::process::exit(1);
             }
@@ -1438,10 +1442,14 @@ async fn async_main() {
         std::process::exit(1);
     }
 
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .expect("listen for SIGTERM");
     tokio::select! {
+        _ = term.recv() => {}
         _ = serve_multi_netns(app, rx) => {}
         _ = tokio::signal::ctrl_c() => {}
     }
+    state.sink.cabin.shutdown();
     state.mfi.stop_qr_portal();
     state.selftest.stop();
     state.lan_relay.stop();

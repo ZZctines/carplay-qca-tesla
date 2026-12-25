@@ -1,81 +1,112 @@
-﻿CarPlay 8.1 QCA    验证记录
+﻿CarPlay 8.2 QCA    验证记录
 
-复现尺寸
+使用 2026.26.200.11 对应的 5.4.302-INFOZ 内核，单台离线 QEMU，无外网。接收端版本 1.0.2+qca.8.2。本次只测接收端音频改动和回归用例，没有连接真车或 iPhone。
 
-    第一轮用兼容旧协商尺寸的测试构建复现，窗口 1180×1040。模拟手机发送 H.264，整帧保持 1770×1040，只有左侧 1180×1040 含有测试图案。原厂 Chromium 日志显示 1770×1040 → 1180×1040，窗口截图四边完整。小窗测试点击 (1050,488)，手机收到同坐标。直接改 X11 窗口大小时仍读到小窗尺寸，不能用这轮判断全屏切换。
+20 项接收端测试以 bt 用户执行，通过 20 项。原车 aplay 1.2.15.2 实际运行，ALSA 的媒体、提示设备分别接到测试文件。48 kHz 双声道 S16_LE，校验了 13,440 个媒体和 7,680 个提示非零采样值。额外的静音填充未计入。提示音未另行申请音乐路由。
+1 项 D-Bus 集成测试以 tesla 用户执行，通过 1 项。使用原厂 dbus-daemon 的独立测试总线和 8.2 的实际接收端辅助进程，模拟 QtCar 的状态及暂停接口。Playing 时只收到一次 pauseMedia，收到 Paused 后放行，通话或无效状态时无暂停请求。
 
-最终包
+模拟 audiod 检查了原车路由仍启用但音乐已暂停、主动申请与重新读取、已有路由共享、蓝牙和 QQ 音乐识别、通话保护、其他应用接管、静音释放、并发媒体流、错误应答、超时回退、服务退出清理。保留 8.1 的语音、页面授权、定位、图像区域等回归测试。
+WebApp 使用 8.1 原文件并重新执行 tests/test-web.cjs。WebApp 和脚本内容按原 8.1 发布包逐一比对。
 
-    第二轮在独立的 QEMU 测试机运行 2026.26.200.11 的 QtCar 和 Chromium，使用模拟无线设备、模拟手机和合成测试格。无实车、真实手机或真实网络参与。每轮只运行一台虚拟机。启动时读取的接收端和网页与本包两份文件逐字节相同。
-    接收端声明的两组尺寸为 1664×1040 和 1180×1040。模拟手机保持编码宽高不变，不同区域共用相同的编码参数。最后一次记录的接收计数为 364，会话状态为 STREAMING。
-    小窗完成出画、拖动、点击与回传。模拟手机收到了 (1050,488) 和 (1100,910) 两组点击坐标。测试图四周的绿色边线都完整，见 tests/window-1180x1040.png。该图由测试手机发送，仅用于检查内容边界。
-    仿真中模拟点击未能让 QtCar 从 1180×1040 进入全屏。因此这一轮没有验证由原车全屏按钮触发的端到端切换。用户提供的实车记录确认放大后 X11 窗口、window 和 cid 都是 1920×1200。网页的尺寸切换回归与接收端双向测试分开记录。
-    测试手机按低帧率发送测试格。QEMU 未启用硬件解码，不可据此评价实车帧率。真实 iPhone 是否发送有效区域和接受切换，仍待实车确认。无需仅为本次更新重配蓝牙。
+限制
+  测试总线上的 QtCar 和 audiod 响应由测试程序提供。没有验证完整实车音频策略、实际 PipeWire 混音器、扬声器音量、蓝牙遥控对同一部 iPhone 的影响，也没有进行本次端到端无线连接或道路测试。
 
-从测试机原始记录中摘取的窗口、指令和触点，已省去重复值
+接收端用例
+test cabin::focus::tests::explicit_pause_only_for_playing_music ... ok
+test cabin::media_route::tests::ack_without_route_and_lost_reply ... ok
+test cabin::media_route::tests::active_call_blocks_pause_and_enable ... ok
+test cabin::media_route::tests::busy_then_free_then_takeover ... ok
+test cabin::media_route::tests::changed_owner_is_never_disabled ... ok
+test cabin::media_route::tests::inactive_disabled_or_malformed ... ok
+test cabin::media_route::tests::overlapping_music_and_silence_release_only_once ... ok
+test cabin::media_route::tests::paused_music_releases_focus_even_when_a2dp_remains_enabled ... ok
+test cabin::media_route::tests::service_shutdown_drains_active_route_once ... ok
+test cabin::media_route::tests::share_alias_or_existing_cabin_without_writes ... ok
+test cabin::media_route::tests::unavailable_falls_back_without_poisoning_next_page ... ok
+test cabin::media_route::tests::writer_to_alsa ... ALSA captured 13440 nonzero S16_LE samples
+ok
+test cabin::tests::info_contains_refresh_interval_and_viewports ... ok
+test cabin::tests::page_consent_does_not_survive_disconnect ... ok
+test cabin::tests::silent_mic_uplink_over_loopback ... ok
+test infoz_drawer_and_fullscreen_share_the_same_touch_surface ... ok
+test media_ws::view_tests::config_rect_rejects_bad_or_non_display_headers ... ok
+test media_ws::view_tests::view_changes_are_current_stream_only_and_replayed_on_reconnect ... ok
+test position::tests::request_and_consent_are_both_required ... ok
+test position::tests::validates_age_components_and_checksum ... ok
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.82s
+RUN_RC=0
+test cabin::focus::tests::helper_private_bus ... Private bus: Playing -> pauseMedia x1 -> Paused; call and invalid DV skipped
+ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 0.39s
+FOCUS_RC=0
 
-    CarPlay window 1180 1040
-    NATIVE_SIZE INITIAL 1180x1040
-    CarPlay layout 1664×1040 → 1180×1040 · 手机区域
-    NATIVE_BUTTON 820 30
-    NATIVE_BUTTON 770 30
-    NATIVE_BUTTON 798 30
-    NATIVE_SIZE LARGE_NOT_OPEN 1180x1040
-    MOCK_HID 0 1 1100 910
-    MOCK_HID 0 0 1100 910
-    CarPlay viewArea stream=1 geometry=Some([1664, 1040, 0, 0, 1180, 1040])
-    CLUSTER_STAYED_LOCAL
-    MOCK_HID 0 1 645 528
-    MOCK_HID 0 1 649 529
-    MOCK_HID 0 1 651 530
-    MOCK_HID 0 1 653 530
-    MOCK_HID 0 1 655 531
-    MOCK_HID 0 0 655 531
-    MOCK_HID 0 1 1050 488
-    MOCK_HID 0 0 1050 488
-    PHONE_DRAG_TAP_OK
-    FRAME_DRAWN_AND_LIMIT_OK
-    SVLOGD_OK
-    AP_CLEAN_OK
-    PROBE_DONE
-
-接收端和模拟手机的区域切换测试
-
-    在同一型号的 INFOZ 内核下，使用独立的本地回环测试，两个方向共用同一个会话。测试通过 show_view_area() 申请宽屏和窄屏。模拟手机核对命令里的区域及相邻区域，回应后仍使用原编码配置发送新的矩形。接收端检查回复的 CSeq、状态和网页端将收到的区域消息。
-    顺序为区域 0 后区域 1。两个序号均收到 RTSP 200，两个有效矩形均与请求相符。此次使用单独的测试入口，未操作真实手机或通过 QtCar 按钮触发。
-    HEAD_UNIT_VIEW index=0 status=Some((2, 0, Some(200))) rectangle=[1664,1040,0,0,1664,1040]
-    HEAD_UNIT_VIEW index=1 status=Some((3, 1, Some(200))) rectangle=[1664,1040,0,0,1180,1040]
-
-Rust 测试，共 8 项通过
-
-    test cabin::tests::info_contains_refresh_interval_and_viewports ... ok
-    test cabin::tests::page_consent_does_not_survive_disconnect ... ok
-    test cabin::tests::silent_mic_uplink_over_loopback ... ok
-    test infoz_drawer_and_fullscreen_share_the_same_touch_surface ... ok
-    test media_ws::view_tests::config_rect_rejects_bad_or_non_display_headers ... ok
-    test media_ws::view_tests::view_changes_are_current_stream_only_and_replayed_on_reconnect ... ok
-    test position::tests::request_and_consent_are_both_required ... ok
-    test position::tests::validates_age_components_and_checksum ... ok
-
-网页测试，共 18 项通过
-
-    在解压目录运行 node tests/test-web.cjs。测试直接读取包内网页脚本，在模拟环境中记录画布、帧时序、触控坐标和区域切换指令。
-
-    PASS split counters and band: 60.0/24.0/24.0/12.0 fps; 5 GHz · 信道 149 · maxFPS 已声明 60 · 手机回报 30 · 帧周期 16.67 ms
-    PASS browser 120 Hz coalesced samples, 60 Hz moves, 122 messages including down/up
-    PASS uncoalesced fallback visible samples and sends 20 Hz, no new input events generated
-    PASS raw moves accepted once, same-pointer duplicates dropped, ordinary move fallback on fresh contact
-    PASS audio sample channels, concurrent prompt and music, continuous scheduling, duck and resume, stop
-    PASS draw-only ACK, stale frame ignored, fresh ACK on stream change, PTS reset, skipped-frame and gap counts
-    PASS 18 x 1024 media burst at 48kHz, overflow bounded by 900/250ms
-    PASS immediate presentation during touch, normal RAF outside interaction
-    PASS region requested once, touch scaled only after matching frames, return to wide
-    PASS cabin opt-in and revoke
-    PASS 1770x1040 fixed envelope -> 1180x1040, full app height, corner and centre HID coordinates
-    PASS fullscreen 1920x1200 -> return, two requests, stale ID and padding ignored, no second crop on compact frames
-    PASS bad geometry, missing header, denied command, old reply, matching reply, header precedence and reconnect
-    PASS decoded frame keeps region through a queued display change
-    PASS INFOZ exact 1180x1040 -> 1920x1200 -> 1180x1040, 1664x1040 surface and edge/centre HID
-    PASS no requests on unsupported phones, bounded retries, late compact area after wide launch
-    PASS CSS size observer and window resize debounce during intermediate sizes, one update per change
-    PASS hardware preference and two fallback steps
+网页用例
+CarPlay layout 1280×720 → 1280×720 · 整帧
+CarPlay frame ready 1280 720
+PASS split counters and band: 60.0/24.0/24.0/12.0 fps; 5 GHz · 信道 149 · maxFPS 已声明 60 · 手机回报 30 · 帧周期 16.67 ms
+CarPlay layout 1280×720 → 1280×720 · 整帧
+CarPlay input sent
+CarPlay drag samples=240 moves=120 visibleHz=120.0 sentHz=60.0 gapMs=17 raw=false
+PASS browser 120 Hz coalesced samples, 60 Hz moves, 122 messages including down/up
+CarPlay drag samples=20 moves=20 visibleHz=20.0 sentHz=20.0 gapMs=50 raw=false
+PASS uncoalesced fallback visible samples and sends 20 Hz, no new input events generated
+CarPlay drag samples=120 moves=120 visibleHz=60.0 sentHz=60.0 gapMs=17 raw=true
+PASS raw moves accepted once, same-pointer duplicates dropped, ordinary move fallback on fresh contact
+CarPlay audio scheduled 48000 2 running
+PASS audio sample channels, concurrent prompt and music, continuous scheduling, duck and resume, stop
+PASS draw-only ACK, stale frame ignored, fresh ACK on stream change, PTS reset, skipped-frame and gap counts
+CarPlay audio scheduled 48000 2 running
+PASS 18 x 1024 media burst at 48kHz, overflow bounded by 900/250ms
+PASS immediate presentation during touch, normal RAF outside interaction
+CarPlay area request 73 1 860 720 1
+CarPlay layout 1280×720 → 1280×720 · 整帧
+CarPlay layout 852×720 → 852×720 · 直接窄屏
+CarPlay area request 73 0 1280 720 1
+CarPlay layout 1280×720 → 1280×720 · 整帧
+PASS region requested once, touch scaled only after matching frames, return to wide
+PASS cabin opt-in and revoke
+CarPlay layout 1770×1040 → 1180×1040 · 手机区域
+PASS 1770x1040 fixed envelope -> 1180x1040, full app height, corner and centre HID coordinates
+CarPlay area request 91 0 1920 1200 1
+CarPlay layout 1770×1040 → 1180×1040 · 手机区域
+CarPlay layout 1770×1040 → 1770×1040 · 整帧
+CarPlay area request 91 1 1180 1040 1
+CarPlay layout 1770×1040 → 1180×1040 · 手机区域
+CarPlay layout 1180×1040 → 1180×1040 · 直接窄屏
+PASS fullscreen 1920x1200 -> return, two requests, stale ID and padding ignored, no second crop on compact frames
+CarPlay layout 1770×1040 → 1770×1040 · 整帧
+CarPlay area request 91 1 1180 1040 1
+CarPlay layout 1770×1040 → 1770×1040 · 整帧
+CarPlay layout 1280×720 → 1280×720 · 整帧
+CarPlay layout 1770×1040 → 1770×1040 · 整帧
+CarPlay layout 1770×1040 → 1180×1040 · 切换回执
+CarPlay layout 1770×1040 → 1770×1040 · 整帧
+CarPlay area request 91 1 1180 1040 1
+CarPlay layout 1770×1040 → 1770×1040 · 整帧
+CarPlay area request 92 1 1180 1040 1
+PASS bad geometry, missing header, denied command, old reply, matching reply, header precedence and reconnect
+CarPlay layout 1770×1040 → 1180×1040 · 手机区域
+CarPlay layout 1770×1040 → 1770×1040 · 整帧
+CarPlay area request 92 1 1180 1040 1
+PASS decoded frame keeps region through a queued display change
+CarPlay layout 1664×1040 → 1180×1040 · 手机区域
+CarPlay area request 101 0 1920 1200 1
+CarPlay layout 1664×1040 → 1664×1040 · 整帧
+CarPlay area request 101 1 1180 1040 1
+CarPlay layout 1664×1040 → 1180×1040 · 手机区域
+PASS INFOZ exact 1180x1040 -> 1920x1200 -> 1180x1040, 1664x1040 surface and edge/centre HID
+CarPlay layout 1664×1040 → 1664×1040 · 整帧
+CarPlay area request 102 1 1180 1040 1
+CarPlay area request 102 1 1180 1040 2
+CarPlay layout 1664×1040 → 1180×1040 · 手机区域
+CarPlay layout 1664×1040 → 1180×1040 · 手机区域
+PASS no requests on unsupported phones, bounded retries, late compact area after wide launch
+CarPlay layout 1664×1040 → 1180×1040 · 手机区域
+CarPlay window 1920 1200
+CarPlay area request 104 0 1920 1200 1
+CarPlay layout 1664×1040 → 1664×1040 · 整帧
+CarPlay window 1180 1040
+CarPlay area request 104 1 1180 1040 1
+CarPlay layout 1664×1040 → 1180×1040 · 手机区域
+PASS CSS size observer and window resize debounce during intermediate sizes, one update per change
+PASS hardware preference and two fallback steps
